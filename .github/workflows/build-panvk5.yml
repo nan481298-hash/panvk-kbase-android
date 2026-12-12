@@ -1,0 +1,43 @@
+name: build-panvk5
+on:
+  push:
+    paths: ['.github/workflows/build-panvk5.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build cmake python3-pip pkg-config bison flex curl unzip git libdrm-dev libudev-dev zlib1g-dev libexpat1-dev libx11-dev libxcb1-dev libxext-dev llvm-15-dev libllvmspirvlib-15-dev libzstd-dev
+          python3 -m pip install meson mako pyyaml packaging
+      - run: |
+          git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git /tmp/sh
+          git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Tools.git /tmp/st
+          cmake -S /tmp/st -B /tmp/st/build -DSPIRV_SKIP_TESTS=ON -DSPIRV-Headers_SOURCE_DIR=/tmp/sh -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build /tmp/st/build -j"$(nproc)"
+          sudo cmake --install /tmp/st/build
+      - run: |
+          curl -sSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q /tmp/ndk.zip -d "$HOME"
+          echo "ANDROID_NDK_ROOT=$HOME/android-ndk-r27c" >> "$GITHUB_ENV"
+      - run: ./scripts/fetch-mesa.sh
+      - run: ./scripts/apply-patches.sh --profile g720-v12-csf
+      - run: ./scripts/build-android.sh --profile g720-v12-csf
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: panvk-icd
+          path: dist/android-g720-v12-csf/libvulkan_panfrost.so
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-logs
+          path: |
+            build/host-tools/meson-logs/meson-log.txt
+            build/android-bionic/meson-logs/*.log
+            work/**
+          if-no-files-found: ignore
