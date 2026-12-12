@@ -1,0 +1,97 @@
+name: build-panvk6
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare log dir
+        run: mkdir -p ci-logs
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build cmake python3-pip pkg-config bison flex curl unzip git \
+            libdrm-dev libudev-dev zlib1g-dev libexpat1-dev \
+            libx11-dev libxcb1-dev libxext-dev libxshmfence-dev \
+            libxcb-dri3-dev libxcb-present-dev libxcb-shm0-dev \
+            libxcb-sync-dev libxcb-xfixes0-dev libxrandr-dev \
+            llvm-15-dev libclang-15-dev libclang-cpp15-dev \
+            libclc-15-dev libclc-15 libllvmspirvlib-15-dev \
+            libzstd-dev libelf-dev libxml2-dev python3-ply
+          echo "/usr/lib/llvm-15/bin" >> "$GITHUB_PATH"
+          echo "LLVM_CONFIG=/usr/bin/llvm-config-15" >> "$GITHUB_ENV"
+          python3 -m pip install --upgrade pip
+          python3 -m pip install meson mako pyyaml packaging
+
+      - name: Build SPIRV-Tools from source
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Tools.git /tmp/st
+          HDR_REV=$(python3 -c "import re; s=open('/tmp/st/DEPS').read(); m=re.search(r\"'spirv_headers_revision'\\s*:\\s*'([0-9a-f]+)'\", s); print(m.group(1) if m else '')")
+          git clone https://github.com/KhronosGroup/SPIRV-Headers.git /tmp/sh
+          if [ -n "$HDR_REV" ]; then git -C /tmp/sh checkout "$HDR_REV"; fi
+
+          cmake -S /tmp/st -B /tmp/st/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr/local \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DSPIRV_SKIP_TESTS=ON \
+            -DSPIRV_WERROR=OFF \
+            -DSPIRV-Headers_SOURCE_DIR=/tmp/sh
+          cmake --build /tmp/st/build -j"$(nproc)"
+          sudo cmake --install /tmp/st/build
+          sudo ldconfig
+
+          echo "PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+          PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:${PKG_CONFIG_PATH:-}" pkg-config --modversion SPIRV-Tools
+
+      - name: Install Android NDK r27c
+        run: |
+          set -euo pipefail
+          curl -fSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q /tmp/ndk.zip -d "$HOME"
+          rm -f /tmp/ndk.zip
+          echo "ANDROID_NDK_ROOT=$HOME/android-ndk-r27c" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$HOME/android-ndk-r27c" >> "$GITHUB_ENV"
+
+      - name: Fetch Mesa
+        run: |
+          set -o pipefail
+          ./scripts/fetch-mesa.sh 2>&1 | tee ci-logs/01-fetch-mesa.log
+
+      - name: Apply patches
+        run: |
+          set -o pipefail
+          ./scripts/apply-patches.sh --profile g720-v12-csf 2>&1 | tee ci-logs/02-apply-patches.log
+
+      - name: Build Android ICD
+        run: |
+          set -o pipefail
+          ./scripts/build-android.sh --profile g720-v12-csf 2>&1 | tee ci-logs/03-build-android.log
+
+      - name: Upload driver
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: panvk-icd
+          path: dist/android-g720-v12-csf/libvulkan_panfrost.so
+          if-no-files-found: error
+
+      - name: Upload build logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs
+          path: |
+            ci-logs/
+            build/**/meson-logs/**
+          if-no-files-found: ignore
