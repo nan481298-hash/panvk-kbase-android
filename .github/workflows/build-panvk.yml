@@ -1,0 +1,24 @@
+name: build-panvk
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake python3-pip pkg-config curl unzip git bison flex
+          python3 -m pip install meson mako pyyaml packaging
+      - run: |
+          curl -sSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q /tmp/ndk.zip -d "$HOME"
+          echo "ANDROID_NDK_ROOT=$HOME/android-ndk-r27c" >> "$GITHUB_ENV"
+      - run: ./scripts/fetch-mesa.sh
+      - run: ./scripts/apply-patches.sh --profile g720-v12-csf
+      - run: ./scripts/build-android.sh --profile g720-v12-csf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: panvk-icd
+          path: dist/android-g720-v12-csf/libvulkan_panfrost.so
+          if-no-files-found: error
